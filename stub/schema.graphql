@@ -1,0 +1,103 @@
+enum Category {
+    BUG
+    REQUEST
+}
+
+enum Priority {
+    LOW
+    MEDIUM
+    HIGH
+}
+
+enum TaskState {
+    Open
+    InProgress
+    InReview
+    Done
+    Canceled
+}
+
+enum TaskEvent {
+    CLAIM
+    SUBMIT_FOR_REVIEW
+    COMPLETE
+    CANCEL
+}
+
+type ExternalRef {
+    system: String!
+    reference: String!
+}
+
+type Task {
+    id: ID!
+    tenantId: ID!
+    name: String!
+    category: Category!
+    priority: Priority!
+    state: TaskState!
+    createdBy: ID!
+    assignee: ID
+    assigneePool: [ID!]!
+    externalRefs: [ExternalRef!]!
+    createdAt: String!
+    updatedAt: String!
+    closedAt: String
+}
+
+input ExternalRefInput {
+    system: String!
+    reference: String!
+}
+
+input CreateTaskInput {
+    name: String!
+    category: Category!
+    priority: Priority! = MEDIUM
+    assigneePool: [ID!]! = []
+    externalRefs: [ExternalRefInput!]! = []
+}
+
+input TransitionTaskInput {
+    taskId: ID!
+    event: TaskEvent!
+}
+
+input TaskFilter {
+    state: TaskState
+    category: Category
+    priority: Priority
+    assignee: ID
+    assigneePoolContains: ID
+    createdBy: ID
+}
+
+type TaskEdge {
+    cursor: String!
+    node: Task!
+}
+
+type PageInfo {
+    hasNextPage: Boolean!
+    endCursor: String
+}
+
+type TaskConnection {
+    totalCount: Int!
+    edges: [TaskEdge!]!
+    pageInfo: PageInfo!
+}
+
+type Query {
+    task(id: ID!): Task!
+    tasks(
+        filter: TaskFilter
+        first: Int! = 10
+        after: String
+    ): TaskConnection!
+}
+
+type Mutation {
+    createTask(input: CreateTaskInput!): Task!
+    transitionTask(input: TransitionTaskInput!): Task!
+}

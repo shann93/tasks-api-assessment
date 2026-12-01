@@ -1,10 +1,31 @@
-from typing import Literal, TypeAlias, TypedDict
+from enum import StrEnum
+from typing import TypeAlias, TypedDict
 
 
-Category: TypeAlias = Literal["BUG", "REQUEST"]
-Priority: TypeAlias = Literal["LOW", "MEDIUM", "HIGH"]
-TaskState: TypeAlias = Literal["Open", "InProgress", "InReview", "Done", "Canceled"]
-TaskEvent: TypeAlias = Literal["CLAIM", "SUBMIT_FOR_REVIEW", "COMPLETE", "CANCEL"]
+class Category(StrEnum):
+    BUG = "BUG"
+    REQUEST = "REQUEST"
+
+
+class Priority(StrEnum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+class TaskState(StrEnum):
+    OPEN = "Open"
+    IN_PROGRESS = "InProgress"
+    IN_REVIEW = "InReview"
+    DONE = "Done"
+    CANCELED = "Canceled"
+
+
+class TaskEvent(StrEnum):
+    CLAIM = "CLAIM"
+    SUBMIT_FOR_REVIEW = "SUBMIT_FOR_REVIEW"
+    COMPLETE = "COMPLETE"
+    CANCEL = "CANCEL"
 
 
 class ExternalRef(TypedDict):

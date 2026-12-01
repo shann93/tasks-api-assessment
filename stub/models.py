@@ -92,3 +92,36 @@ class RequestContext(TypedDict):
 
     user: User
     store: TaskStore
+
+
+class TaskFilter(TypedDict, total=False):
+    """Optional exact-match conditions; absent and null values impose no restriction."""
+
+    state: TaskState | None
+    category: Category | None
+    priority: Priority | None
+    assignee: str | None
+    assigneePoolContains: str | None
+    createdBy: str | None
+
+
+class TaskEdge(TypedDict):
+    """A task and its opaque continuation cursor."""
+
+    cursor: str
+    node: Task
+
+
+class PageInfo(TypedDict):
+    """Forward continuation details, with no end cursor for an empty page."""
+
+    hasNextPage: bool
+    endCursor: str | None
+
+
+class TaskConnection(TypedDict):
+    """A page of tasks with the tenant-scoped, filtered count before pagination."""
+
+    totalCount: int
+    edges: list[TaskEdge]
+    pageInfo: PageInfo

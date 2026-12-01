@@ -11,6 +11,7 @@ from .auth import authenticate
 from .config import load_server_config
 from .errors import ErrorCode, format_graphql_error, graphql_error
 from .models import Category, Priority, RequestContext, TaskEvent, TaskState, TaskStore
+from .queries import query
 from .seed_data import build_seed_store
 
 
@@ -39,6 +40,7 @@ def create_app() -> Flask:
                 EnumType(enum.__name__, {member.value: member for member in enum})
                 for enum in (Category, Priority, TaskState, TaskEvent)
             ],
+            query,
         )
     except Exception as exc:
         # Add initialization context only around schema setup; chaining retains

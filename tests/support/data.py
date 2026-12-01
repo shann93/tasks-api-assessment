@@ -4,7 +4,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
 
-from .constants import A_ADMIN, A_USER1, A_USER2, B_ADMIN, Category, Priority, TaskState, Tenant
+from .assertions import AssertionCollector, assert_graphql_success, validate_expected_fields, validate_task_structure
+from .client import ApiClient
+from .constants import A_ADMIN, A_USER1, A_USER2, B_ADMIN, Category, Identity, Priority, TaskState, Tenant
+from .operations import CREATE_TASK
 
 
 @dataclass(frozen=True)
@@ -87,3 +90,36 @@ def unique_external_ref(system: str = "assessment") -> dict[str, str]:
         A fresh mapping with a unique reference value.
     """
     return {"system": system, "reference": uuid4().hex}
+
+
+def create_collection_task(
+    client: ApiClient,
+    caller: Identity,
+    *,
+    category: Category = Category.BUG,
+    priority: Priority = Priority.MEDIUM,
+) -> tuple[str, dict[str, object]]:
+    """Create a test-owned record and verify the response before using its ID.
+
+    Args:
+        client: The HTTP client for the service under test.
+        caller: The authenticated owner of the new task.
+        category: Category supplied in the creation input.
+        priority: Priority supplied in the creation input.
+
+    Returns:
+        The assigned ID and independently known fields for later read assertions.
+
+    Raises:
+        AssertionError: Creation fails or the returned task is inconsistent.
+    """
+    values = build_create_input(category=category, priority=priority)
+    expected = {**values, "tenantId": caller.tenant_id}
+    response = client.execute(CREATE_TASK, token=caller.token, variables={"input": values})
+    task = assert_graphql_success(response, "createTask")
+    with AssertionCollector(f"Validate collection setup task {values['name']!r}") as checks:
+        validate_task_structure(checks, task)
+        validate_expected_fields(checks, task, expected)
+    task_id = task["id"]
+    assert isinstance(task_id, str)
+    return task_id, expected

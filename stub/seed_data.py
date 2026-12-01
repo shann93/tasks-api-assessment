@@ -1,8 +1,20 @@
+"""Initialize independent stores from the assessment's eight seed tasks."""
+
 from .models import Category, Priority, TaskState, TaskStore
 
 
 def build_seed_store() -> TaskStore:
-    """Return fresh task data with fixed historical UTC timestamps."""
+    """Initialize seed tasks with deterministic historical UTC timestamps.
+
+    Unspecified timestamps use fixed ISO 8601 values with microsecond precision
+    and a Z suffix. Creation times increase in assignment order; progressed
+    tasks have later updates, with matching closure times for terminal states.
+    Each call allocates fresh task dictionaries and nested lists without shared
+    mutable seed data. The assignment documents are not read at runtime.
+
+    Returns:
+        An independent mutable store containing all eight assessment tasks.
+    """
     return {
         "task-01": {
             "id": "task-01",

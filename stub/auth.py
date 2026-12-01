@@ -1,6 +1,9 @@
+"""Identify callers using the assessment's fixed tokens, without authorizing operations."""
+
 from .models import User, UserRole
 
 
+# Fixed identities supplied by the assessment, rather than a general user registry.
 TOKEN_USERS: dict[str, User] = {
     "token-a-admin": User("a-admin", "A", UserRole.ADMIN),
     "token-a-user1": User("a-user1", "A", UserRole.USER),
@@ -11,7 +14,17 @@ TOKEN_USERS: dict[str, User] = {
 
 
 def authenticate(authorization: str | None) -> User | None:
-    """Accept a Bearer scheme and exactly one known token."""
+    """Identify a caller from a Bearer header without business authorization.
+
+    The endpoint calls this before parsing JSON. The scheme is case-insensitive;
+    the token must match a fixed assessment token exactly.
+
+    Args:
+        authorization: The Authorization header, or None when absent.
+
+    Returns:
+        The matching user, or None for missing, malformed, or unknown credentials.
+    """
     if authorization is None:
         return None
     parts = authorization.split()

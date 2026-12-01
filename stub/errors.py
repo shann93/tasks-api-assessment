@@ -1,9 +1,12 @@
 """Construct coded GraphQL errors and format safe contract-compatible responses."""
 
 from enum import StrEnum
+from traceback import walk_tb
 from typing import Any
 
-from graphql import GraphQLError
+from graphql import GraphQLError, VariableNode
+from graphql.execution import get_argument_values
+from graphql.utilities import validate_input_literal
 
 
 class ErrorCode(StrEnum):
@@ -30,14 +33,39 @@ def graphql_error(message: str, code: ErrorCode) -> GraphQLError:
     return GraphQLError(message, extensions={"code": code.value})
 
 
+def _is_argument_validation_error(error: GraphQLError) -> bool:
+    """Identify a variable rejected during GraphQL-core's runtime argument validation.
+
+    Args:
+        error: A located execution error returned by GraphQL-core.
+
+    Returns:
+        Whether the original error came from GraphQL-core's argument validation.
+    """
+    original = error.original_error
+    if not isinstance(original, GraphQLError) or not original.nodes:
+        return False
+    if not all(isinstance(node, VariableNode) for node in original.nodes):
+        return False
+
+    # Located errors carry no phase marker. This traceback check depends on
+    # GraphQL-core's execution implementation. Revalidate it when upgrading.
+    # A stack that crosses into application code is still treated as internal.
+    frames = set()
+    for frame, _ in walk_tb(original.__traceback__):
+        if not frame.f_globals.get("__name__", "").startswith("graphql."):
+            return False
+        frames.add(frame.f_code)
+    return get_argument_values.__code__ in frames and validate_input_literal.__code__ in frames
+
+
 def format_graphql_error(error: GraphQLError, debug: bool = False) -> dict[str, Any]:
     """Preserve recognized codes and classify uncoded errors for this stub.
 
-    Ordinary field execution failures carry paths in the installed GraphQL-core
-    executor; request-validation failures do not. This distinction is a heuristic
-    for the current integration, not a universal guarantee for custom executors
-    or manually constructed errors. Exceptions escaping execution are handled
-    separately by the endpoint.
+    GraphQL-core reports pre-execution validation failures without a response
+    path. Variable errors during argument validation can carry a path too, so
+    check their origin before treating a located error as internal. Exceptions
+    escaping execution are handled separately by the endpoint.
 
     INTERNAL_SERVER_ERROR is a diagnostic extension outside the original
     contract. Its message is masked and arbitrary extensions are withheld.
@@ -55,12 +83,9 @@ def format_graphql_error(error: GraphQLError, debug: bool = False) -> dict[str, 
     try:
         code = ErrorCode(assigned_code)
     except (ValueError, TypeError):
-        # In the current execution pipeline, GraphQL-core locates ordinary
-        # resolver and output-completion errors at a field path. Input coercion
-        # and request-validation errors lack one, even with an original exception.
         code = (
             ErrorCode.INTERNAL_SERVER_ERROR
-            if error.path is not None
+            if error.path is not None and not _is_argument_validation_error(error)
             else ErrorCode.BAD_REQUEST
         )
 

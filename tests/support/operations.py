@@ -23,8 +23,8 @@ query ReadTask($id: ID!) {{
 }}
 """
 
-# The field argument's schema default applies when $first is absent. An explicit
-# null is still sent through to the non-null argument for negative tests.
+# Omitting $first uses the schema default. GraphQL rejects an explicit null
+# during argument coercion, before invoking the resolver.
 TASKS = f"""
 query ListTasks($filter: TaskFilter, $first: Int, $after: String) {{
     tasks(filter: $filter, first: $first, after: $after) {{

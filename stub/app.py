@@ -8,6 +8,7 @@ from flask import Flask, Response, jsonify, request
 from werkzeug.exceptions import BadRequest
 
 from .auth import authenticate
+from .config import load_server_config
 from .errors import ErrorCode, format_graphql_error, graphql_error
 from .models import Category, Priority, RequestContext, TaskEvent, TaskState, TaskStore
 from .seed_data import build_seed_store
@@ -24,21 +25,27 @@ def create_app() -> Flask:
         The configured application, ready to handle GraphQL requests.
 
     Raises:
-        OSError: The schema file cannot be read.
-        GraphQLError: The schema contains invalid GraphQL syntax.
-        TypeError: The constructed schema fails schema validation.
-        ValueError: An enum binding does not match the schema.
+        RuntimeError: Schema reading, decoding, parsing, or construction failed.
+            The schema path is included and the original exception is chained.
     """
     app = Flask(__name__)
     store: TaskStore = build_seed_store()
-    type_defs = Path(__file__).with_name("schema.graphql").read_text(encoding="utf-8")
-    schema = make_executable_schema(
-        type_defs,
-        [
-            EnumType(enum.__name__, {member.value: member for member in enum})
-            for enum in (Category, Priority, TaskState, TaskEvent)
-        ],
-    )
+    schema_path = Path(__file__).with_name("schema.graphql")
+    try:
+        type_defs = schema_path.read_text(encoding="utf-8")
+        schema = make_executable_schema(
+            type_defs,
+            [
+                EnumType(enum.__name__, {member.value: member for member in enum})
+                for enum in (Category, Priority, TaskState, TaskEvent)
+            ],
+        )
+    except Exception as exc:
+        # Add initialization context only around schema setup; chaining retains
+        # the original library or filesystem diagnostics without fallback.
+        raise RuntimeError(
+            f"Application initialization failed: could not initialize GraphQL schema from {schema_path}"
+        ) from exc
     # Expose these objects for internal development validation and diagnostics.
     # They are not public API: the submitted API suite must use HTTP and must
     # not access either object directly.
@@ -101,11 +108,27 @@ def create_app() -> Flask:
     return app
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Validate configuration, initialize the application, and serve requests.
+
+    Configuration is read at startup, before application initialization. Failures
+    propagate so command-line startup exits non-zero with diagnostic details.
+
+    Raises:
+        ValueError: Server environment settings are invalid.
+        RuntimeError: Application schema initialization failed.
+        OSError: Server address resolution or socket setup fails.
+        SystemExit: The development server exits after a startup failure.
+    """
+    config = load_server_config()
     create_app().run(
-        host="127.0.0.1",
-        port=8000,
+        host=config.host,
+        port=config.port,
         debug=False,
         use_reloader=False,
         threaded=False,
     )
+
+
+if __name__ == "__main__":
+    main()

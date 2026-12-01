@@ -1,5 +1,6 @@
 """Seed expectations copied from the assessment and fresh creation inputs."""
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
@@ -92,6 +93,40 @@ def unique_external_ref(system: str = "assessment") -> dict[str, str]:
     return {"system": system, "reference": uuid4().hex}
 
 
+def create_task(
+    client: ApiClient,
+    caller: Identity,
+    values: Mapping[str, object],
+    *,
+    expected_fields: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Submit explicit input and validate the response before returning the task.
+
+    Args:
+        client: The HTTP client for the service under test.
+        caller: The authenticated creator and expected tenant.
+        values: The input fields to send as supplied, preserving omissions.
+        expected_fields: Independently known values. Defaults to the supplied
+            input fields. The caller's tenant is always checked.
+
+    Returns:
+        The validated task record, including its assigned ID.
+
+    Raises:
+        AssertionError: The operation fails or the returned task is inconsistent.
+    """
+    expected = {**(values if expected_fields is None else expected_fields), "tenantId": caller.tenant_id}
+    response = client.execute(CREATE_TASK, token=caller.token, variables={"input": dict(values)})
+    task = assert_graphql_success(response, "createTask")
+    with AssertionCollector(f"Validate creation by {caller.user_id}", context=f"input={dict(values)!r}") as checks:
+        validate_task_structure(checks, task)
+        validate_expected_fields(checks, task, expected)
+        task_id = task.get("id")
+        if isinstance(task_id, str):
+            checks.check(bool(task_id), field="task.id", expected="a nonempty task ID", actual=task_id)
+    return task
+
+
 def create_collection_task(
     client: ApiClient,
     caller: Identity,
@@ -115,11 +150,7 @@ def create_collection_task(
     """
     values = build_create_input(category=category, priority=priority)
     expected = {**values, "tenantId": caller.tenant_id}
-    response = client.execute(CREATE_TASK, token=caller.token, variables={"input": values})
-    task = assert_graphql_success(response, "createTask")
-    with AssertionCollector(f"Validate collection setup task {values['name']!r}") as checks:
-        validate_task_structure(checks, task)
-        validate_expected_fields(checks, task, expected)
+    task = create_task(client, caller, values)
     task_id = task["id"]
     assert isinstance(task_id, str)
     return task_id, expected

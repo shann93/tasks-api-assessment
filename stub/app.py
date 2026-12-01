@@ -2,6 +2,7 @@
 
 from http import HTTPStatus
 from pathlib import Path
+from typing import NoReturn
 
 from ariadne import EnumType, graphql_sync, make_executable_schema
 from flask import Flask, Response, jsonify, request
@@ -14,6 +15,18 @@ from .models import Category, Priority, RequestContext, TaskEvent, TaskState, Ta
 from .mutations import mutation
 from .queries import query
 from .seed_data import build_seed_store
+
+
+def _reject_json_constant(constant: str) -> NoReturn:
+    """Reject unquoted numeric constants outside the JSON grammar.
+
+    Args:
+        constant: The nonstandard token supplied by the JSON decoder.
+
+    Raises:
+        ValueError: Always, to signal a malformed request body.
+    """
+    raise ValueError(f"Invalid JSON constant: {constant}")
 
 
 def create_app() -> Flask:
@@ -77,8 +90,8 @@ def create_app() -> Flask:
         try:
             # Parse regardless of Content-Type so Flask cannot substitute a 415
             # for the contract's malformed-JSON response.
-            data = request.get_json(force=True)
-        except BadRequest:
+            data = app.json.loads(request.get_data(), parse_constant=_reject_json_constant)
+        except (BadRequest, ValueError):
             return jsonify({"error": "Malformed JSON"}), HTTPStatus.BAD_REQUEST
 
         context: RequestContext = {"user": user, "store": store}

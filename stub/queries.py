@@ -12,7 +12,6 @@ from .models import RequestContext, Task, TaskConnection, TaskEdge, TaskFilter
 from .task_lookup import get_tenant_task
 
 
-DEFAULT_PAGE_SIZE = 10
 MIN_PAGE_SIZE = 1
 MAX_PAGE_SIZE = 50
 INVALID_CURSOR_MESSAGE = "Invalid cursor for this task collection"
@@ -99,8 +98,8 @@ def resolve_task(_: object, info: GraphQLResolveInfo, id: str) -> Task:
 def resolve_tasks(
     _: object,
     info: GraphQLResolveInfo,
+    first: int,
     filter: TaskFilter | None = None,
-    first: int = DEFAULT_PAGE_SIZE,
     after: str | None = None,
 ) -> TaskConnection:
     """Read a filtered page after restricting the collection to the caller's tenant.
@@ -112,8 +111,8 @@ def resolve_tasks(
     Args:
         _: The unused GraphQL root value.
         info: Execution information containing the authenticated request context.
+        first: Maximum number of edges, with the default supplied by GraphQL.
         filter: Conditions combined with AND; null and empty filters are unrestricted.
-        first: Maximum number of edges in the page.
         after: An optional cursor identifying a record in the matching collection.
 
     Returns:

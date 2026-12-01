@@ -51,13 +51,16 @@ def _validate_external_refs(
 
     Args:
         references: The reference pairs supplied for the new task.
-        store: Existing tasks, inspected without modification or a persistent index.
+        store: Existing tasks, scanned only when there are supplied references.
         tenant_id: The caller's tenant, within which pairs must be unique.
 
     Raises:
         GraphQLError: BAD_REQUEST for blank components, or CONFLICT for duplicate
             pairs in the request or any existing task in the same tenant.
     """
+    if not references:
+        return
+
     pairs: set[tuple[str, str]] = set()
     for reference in references:
         system, value = reference["system"], reference["reference"]

@@ -54,11 +54,29 @@ def compare_task_fields(
     validate_expected_fields(checks, after, expected)
 
 
-def _assert_persisted(client: ApiClient, reader: Identity, task: Mapping[str, object], step: str) -> None:
+def _assert_persisted(
+    client: ApiClient,
+    reader: Identity,
+    task: Mapping[str, object],
+    step: str,
+    *,
+    fields: Sequence[str] | None = None,
+) -> None:
     task_id = get_task_id(task)
     persisted = retrieve_task(client, reader, task_id)
     with AssertionCollector(f"Validate persisted {step} for {task_id}") as checks:
-        compare_task_fields(checks, task, persisted)
+        compare_task_fields(checks, task, persisted, fields=fields)
+
+
+def assert_task_unchanged(
+    client: ApiClient,
+    reader: Identity,
+    before: Mapping[str, object],
+    *,
+    fields: Sequence[str] | None = None,
+) -> None:
+    """Read after a rejection and compare selected fields or the full record."""
+    _assert_persisted(client, reader, before, "task after rejection", fields=fields)
 
 
 def assert_transition_persisted(

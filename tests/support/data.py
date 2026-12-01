@@ -1,0 +1,89 @@
+"""Seed expectations copied from the assessment and fresh creation inputs."""
+
+from copy import deepcopy
+from dataclasses import dataclass
+from uuid import uuid4
+
+from .constants import A_ADMIN, A_USER1, A_USER2, B_ADMIN, Category, Priority, TaskState, Tenant
+
+
+@dataclass(frozen=True)
+class ExpectedSeedTask:
+    """Fields supplied by the assignment for one seed record."""
+
+    id: str
+    tenant_id: Tenant
+    name: str
+    category: Category
+    priority: Priority
+    state: TaskState
+    created_by: str
+    assignee: str | None
+    assignee_pool: tuple[str, ...]
+
+    def expected_fields(self) -> dict[str, object]:
+        """Convert assignment fields to a fresh GraphQL comparison mapping.
+
+        Returns:
+            Supplied field values, without invented timestamps or references.
+        """
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "name": self.name,
+            "category": self.category,
+            "priority": self.priority,
+            "state": self.state,
+            "createdBy": self.created_by,
+            "assignee": self.assignee,
+            "assigneePool": list(self.assignee_pool),
+        }
+
+
+# The assignment specifies ascending creation order in the order shown here.
+SEED_TASKS = (
+    ExpectedSeedTask("task-01", Tenant.A, "Fix login timeout", Category.BUG, Priority.HIGH,
+                     TaskState.OPEN, A_ADMIN.user_id, None, (A_USER1.user_id, A_USER2.user_id)),
+    ExpectedSeedTask("task-02", Tenant.A, "Update onboarding guide", Category.REQUEST, Priority.MEDIUM,
+                     TaskState.IN_PROGRESS, A_ADMIN.user_id, A_USER1.user_id, (A_USER1.user_id,)),
+    ExpectedSeedTask("task-03", Tenant.A, "Review export format", Category.REQUEST, Priority.LOW,
+                     TaskState.IN_REVIEW, A_ADMIN.user_id, A_USER1.user_id, (A_USER1.user_id, A_USER2.user_id)),
+    ExpectedSeedTask("task-04", Tenant.A, "Resolve report crash", Category.BUG, Priority.MEDIUM,
+                     TaskState.DONE, A_ADMIN.user_id, A_USER2.user_id, (A_USER2.user_id,)),
+    ExpectedSeedTask("task-05", Tenant.A, "Add dark mode", Category.REQUEST, Priority.LOW,
+                     TaskState.CANCELED, A_USER1.user_id, None, ()),
+    ExpectedSeedTask("task-06", Tenant.A, "Triage new tickets", Category.BUG, Priority.MEDIUM,
+                     TaskState.OPEN, A_ADMIN.user_id, None, ()),
+    ExpectedSeedTask("task-07", Tenant.B, "Tenant B task", Category.BUG, Priority.HIGH,
+                     TaskState.OPEN, B_ADMIN.user_id, None, ()),
+    ExpectedSeedTask("task-08", Tenant.A, "Patch dependency", Category.BUG, Priority.HIGH,
+                     TaskState.OPEN, A_ADMIN.user_id, None, (A_USER1.user_id,)),
+)
+
+
+def build_create_input(**overrides: object) -> dict[str, object]:
+    """Build minimal creation input with a unique name and optional overrides.
+
+    Args:
+        **overrides: GraphQL fields to copy verbatim, including negative test values.
+
+    Returns:
+        A fresh input mapping with optional fields omitted unless supplied.
+    """
+    return {
+        "name": f"Assessment task {uuid4().hex}",
+        "category": Category.BUG,
+        **deepcopy(overrides),
+    }
+
+
+def unique_external_ref(system: str = "assessment") -> dict[str, str]:
+    """Generate a reference for a test-owned task.
+
+    Args:
+        system: The external system value to send.
+
+    Returns:
+        A fresh mapping with a unique reference value.
+    """
+    return {"system": system, "reference": uuid4().hex}

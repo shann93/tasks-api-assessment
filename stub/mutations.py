@@ -1,4 +1,4 @@
-"""Validate and persist task creation without changing data on failed validation."""
+"""Validate and persist task creation and workflow transitions."""
 
 from typing import cast
 from uuid import uuid4
@@ -8,12 +8,34 @@ from graphql import GraphQLResolveInfo
 
 from .auth import TOKEN_USERS
 from .errors import ErrorCode, graphql_error
-from .models import CreateTaskInput, ExternalRef, RequestContext, Task, TaskState, TaskStore
+from .models import (
+    CreateTaskInput,
+    ExternalRef,
+    RequestContext,
+    Task,
+    TaskEvent,
+    TaskState,
+    TaskStore,
+    TransitionTaskInput,
+    User,
+    UserRole,
+)
+from .task_lookup import get_tenant_task
 from .timestamps import utc_timestamp
 
 
 MIN_NAME_LENGTH = 1
 MAX_NAME_LENGTH = 100
+
+TRANSITIONS: dict[tuple[TaskState, TaskEvent], TaskState] = {
+    (TaskState.OPEN, TaskEvent.CLAIM): TaskState.IN_PROGRESS,
+    (TaskState.IN_PROGRESS, TaskEvent.SUBMIT_FOR_REVIEW): TaskState.IN_REVIEW,
+    (TaskState.IN_REVIEW, TaskEvent.COMPLETE): TaskState.DONE,
+    (TaskState.OPEN, TaskEvent.CANCEL): TaskState.CANCELED,
+    (TaskState.IN_PROGRESS, TaskEvent.CANCEL): TaskState.CANCELED,
+    (TaskState.IN_REVIEW, TaskEvent.CANCEL): TaskState.CANCELED,
+}
+TERMINAL_STATES = frozenset({TaskState.DONE, TaskState.CANCELED})
 
 mutation = MutationType()
 
@@ -112,3 +134,67 @@ def resolve_create_task(_: object, info: GraphQLResolveInfo, input: CreateTaskIn
     }
     store[task_id] = task
     return task
+
+
+def _can_transition(task: Task, event: TaskEvent, user: User) -> bool:
+    """Check the caller's permission after tenant and state checks have passed.
+
+    Args:
+        task: The task in the caller's tenant.
+        event: The event allowed from the task's current state.
+        user: The authenticated caller.
+
+    Returns:
+        Whether the caller may perform the event.
+    """
+    if event is TaskEvent.CLAIM:
+        return not task["assigneePool"] or user.user_id in task["assigneePool"]
+    if event in (TaskEvent.SUBMIT_FOR_REVIEW, TaskEvent.COMPLETE):
+        return user.user_id == task["assignee"]
+    return event is TaskEvent.CANCEL and (
+        user.user_id == task["createdBy"] or user.role is UserRole.ADMIN
+    )
+
+
+@mutation.field("transitionTask")
+def resolve_transition_task(
+    _: object, info: GraphQLResolveInfo, input: TransitionTaskInput
+) -> Task:
+    """Apply one authorized workflow transition to a tenant-owned task.
+
+    GraphQL validates input before the resolver runs. The resolver checks tenant
+    visibility, then state validity, then permissions. It replaces the stored
+    record only after constructing the complete update.
+
+    Args:
+        _: The unused GraphQL root value.
+        info: Execution information containing the authenticated request context.
+        input: The coerced task ID and workflow event.
+
+    Returns:
+        The updated task with its new state and timestamps.
+
+    Raises:
+        GraphQLError: NOT_FOUND for invisible tasks, CONFLICT for invalid state
+            and event combinations, or FORBIDDEN for unauthorized callers.
+    """
+    context = cast(RequestContext, info.context)
+    user, store = context["user"], context["store"]
+    task_id, event = input["taskId"], input["event"]
+    task = get_tenant_task(store, task_id, user.tenant_id)
+    destination = TRANSITIONS.get((task["state"], event))
+    if destination is None:
+        raise graphql_error("Event is not allowed from the current state", ErrorCode.CONFLICT)
+    if not _can_transition(task, event, user):
+        raise graphql_error("Caller may not perform this event", ErrorCode.FORBIDDEN)
+
+    timestamp = utc_timestamp()
+    updated = task.copy()
+    updated["state"] = destination
+    updated["updatedAt"] = timestamp
+    updated["closedAt"] = timestamp if destination in TERMINAL_STATES else None
+    # CLAIM assigns the task. Later events, including cancellation, keep the assignee.
+    if event is TaskEvent.CLAIM:
+        updated["assignee"] = user.user_id
+    store[task_id] = updated
+    return updated

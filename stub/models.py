@@ -135,3 +135,10 @@ class CreateTaskInput(TypedDict):
     priority: Priority
     assigneePool: list[str]
     externalRefs: list[ExternalRef]
+
+
+class TransitionTaskInput(TypedDict):
+    """An opaque task ID and workflow event after GraphQL coercion."""
+
+    taskId: str
+    event: TaskEvent

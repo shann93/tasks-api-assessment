@@ -9,6 +9,7 @@ from graphql import GraphQLResolveInfo
 
 from .errors import ErrorCode, graphql_error
 from .models import RequestContext, Task, TaskConnection, TaskEdge, TaskFilter
+from .task_lookup import get_tenant_task
 
 
 DEFAULT_PAGE_SIZE = 10
@@ -91,10 +92,7 @@ def resolve_task(_: object, info: GraphQLResolveInfo, id: str) -> Task:
         GraphQLError: NOT_FOUND for both unknown and cross-tenant tasks.
     """
     context = cast(RequestContext, info.context)
-    task = context["store"].get(id)
-    if task is None or task["tenantId"] != context["user"].tenant_id:
-        raise graphql_error("Task not found", ErrorCode.NOT_FOUND)
-    return task
+    return get_tenant_task(context["store"], id, context["user"].tenant_id)
 
 
 @query.field("tasks")

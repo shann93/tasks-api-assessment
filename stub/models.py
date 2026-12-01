@@ -125,3 +125,13 @@ class TaskConnection(TypedDict):
     totalCount: int
     edges: list[TaskEdge]
     pageInfo: PageInfo
+
+
+class CreateTaskInput(TypedDict):
+    """Creation values after GraphQL coercion has populated schema defaults."""
+
+    name: str
+    category: Category
+    priority: Priority
+    assigneePool: list[str]
+    externalRefs: list[ExternalRef]

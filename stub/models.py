@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeAlias, TypedDict
 
@@ -50,3 +51,20 @@ class Task(TypedDict):
 
 
 TaskStore: TypeAlias = dict[str, Task]
+
+
+class UserRole(StrEnum):
+    ADMIN = "admin"
+    USER = "user"
+
+
+@dataclass(frozen=True)
+class User:
+    user_id: str
+    tenant_id: str
+    role: UserRole
+
+
+class RequestContext(TypedDict):
+    user: User
+    store: TaskStore

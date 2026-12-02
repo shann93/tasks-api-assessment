@@ -63,6 +63,7 @@ SEED_TASKS = (
     ExpectedSeedTask("task-08", Tenant.A, "Patch dependency", Category.BUG, Priority.HIGH,
                      TaskState.OPEN, A_ADMIN.user_id, None, (A_USER1.user_id,)),
 )
+SEED_TASK_IDS = frozenset(seed.id for seed in SEED_TASKS)
 
 
 def build_create_input(**overrides: object) -> dict[str, object]:
@@ -124,6 +125,7 @@ def create_task(
         task_id = task.get("id")
         if isinstance(task_id, str):
             checks.check(bool(task_id), field="task.id", expected="a nonempty task ID", actual=task_id)
+            checks.check(task_id not in SEED_TASK_IDS, field="task.id", expected="a non-seed ID", actual=task_id)
     return task
 
 

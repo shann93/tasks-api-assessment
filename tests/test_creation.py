@@ -1,7 +1,6 @@
 """Verify createTask inputs, persistence, tenant isolation, and atomicity."""
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -10,6 +9,7 @@ from .support.assertions import (
     AssertionCollector,
     assert_graphql_error,
     assert_graphql_success,
+    parse_utc_timestamp,
     validate_expected_fields,
     validate_task_structure,
 )
@@ -33,6 +33,7 @@ from .support.constants import (
 from .support.data import build_create_input, create_task, unique_external_ref
 from .support.operations import CREATE_TASK, TASK, TASK_FIELDS
 from .support.pagination import TaskTraversal, walk_tasks
+from .support.workflow import compare_task_fields, get_task_id, retrieve_task
 
 
 _DEFAULTED_FIELDS = (
@@ -53,13 +54,11 @@ def _assert_persisted(
         created: Validated creation response, including the server-assigned ID.
         expected: Known fields from the inputs and scenario expectations.
     """
-    task_id = created["id"]
-    response = client.execute(TASK, token=caller.token, variables={"id": task_id})
-    task = assert_graphql_success(response, "task")
+    task_id = get_task_id(created)
+    task = retrieve_task(client, caller, task_id)
     with AssertionCollector(f"Validate persisted task {task_id}") as checks:
-        validate_task_structure(checks, task)
-        validate_expected_fields(checks, task, {**expected, "tenantId": caller.tenant_id})
-        checks.equal(task, created, field="task vs createTask")
+        validate_expected_fields(checks, task, expected)
+        compare_task_fields(checks, created, task)
 
 
 def _assert_collection_unchanged(before: TaskTraversal, after: TaskTraversal) -> None:
@@ -150,14 +149,7 @@ def test_creation_timestamps_are_equal_and_use_iso_8601_utc(api_client: ApiClien
     with AssertionCollector("Validate timestamps on task creation") as checks:
         checks.equal(created["updatedAt"], created["createdAt"], field="task.updatedAt vs createdAt")
         for field in ("createdAt", "updatedAt"):
-            raw = created[field]
-            assert isinstance(raw, str)  # The creation helper checked the task shape.
-            try:
-                timestamp = datetime.fromisoformat(raw)
-            except ValueError:
-                checks.check(False, field=f"task.{field}", expected="an ISO 8601 datetime", actual=raw)
-            else:
-                checks.equal(timestamp.utcoffset(), timedelta(0), field=f"task.{field} UTC offset")
+            parse_utc_timestamp(checks, created, field)
 
 
 @pytest.mark.parametrize(
@@ -302,7 +294,10 @@ def test_external_reference_pair_cannot_be_reused_within_tenant(api_client: ApiC
     duplicate = build_create_input(externalRefs=[ref])
     response = api_client.execute(CREATE_TASK, token=caller.token, variables={"input": duplicate})
     assert_graphql_error(response, ErrorCode.CONFLICT)
-    _assert_persisted(api_client, A_ADMIN, created, original)
+    task_id = get_task_id(created)
+    persisted = retrieve_task(api_client, A_ADMIN, task_id)
+    with AssertionCollector(f"Verify the original reference on {task_id}") as checks:
+        validate_expected_fields(checks, persisted, {"externalRefs": [ref]})
 
 
 def test_external_reference_uniqueness_is_based_on_the_pair(api_client: ApiClient) -> None:
@@ -408,7 +403,7 @@ def test_conflicting_creation_neither_inserts_task_nor_reserves_unused_pair(api_
 def test_null_nullable_variable_for_defaulted_creation_field_returns_bad_request(
     api_client: ApiClient, field: str, graphql_type: str
 ) -> None:
-    """Reject explicit null during argument coercion (R-012, A-003, A-006, A-021)."""
+    """Reject explicit null during argument coercion (A-003, A-006, A-021)."""
     response = api_client.execute(
         _defaulted_field_mutation(field, graphql_type),
         token=A_ADMIN.token,

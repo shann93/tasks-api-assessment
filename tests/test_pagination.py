@@ -1,11 +1,11 @@
 """Verify task pagination, cursor boundaries, and tenant isolation."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
 
-from .support.assertions import AssertionCollector, assert_graphql_error, validate_expected_fields
+from .support.assertions import AssertionCollector, assert_graphql_error, parse_utc_timestamp, validate_expected_fields
 from .support.client import ApiClient
 from .support.constants import (
     A_ADMIN,
@@ -19,12 +19,9 @@ from .support.constants import (
     TaskState,
     Tenant,
 )
-from .support.data import SEED_TASKS, create_collection_task
+from .support.data import SEED_TASK_IDS, SEED_TASKS, create_collection_task
 from .support.operations import TASKS
 from .support.pagination import TaskTraversal, fetch_task_page, walk_tasks
-
-
-SEED_IDS = frozenset(seed.id for seed in SEED_TASKS)
 
 
 def _check_seed_records(checks: AssertionCollector, result: TaskTraversal, tenant: Tenant) -> None:
@@ -32,7 +29,7 @@ def _check_seed_records(checks: AssertionCollector, result: TaskTraversal, tenan
     expected = [seed for seed in SEED_TASKS if seed.tenant_id == tenant]
     records = result.records
     checks.equal(
-        [task_id for task_id in records if task_id in SEED_IDS],
+        [task_id for task_id in records if task_id in SEED_TASK_IDS],
         [seed.id for seed in expected],
         field=f"tenant {tenant} seed IDs in creation order",
     )
@@ -72,6 +69,23 @@ def _check_additions(
             validate_expected_fields(checks, current[task_id], expected, path=f"tasks[{task_id}]")
 
 
+def _check_creation_order(checks: AssertionCollector, result: TaskTraversal) -> None:
+    """Check ascending UTC instants across page boundaries, allowing ties."""
+    previous: tuple[str, datetime] | None = None
+    for task_id, task in result.records.items():
+        path = f"tasks[{task_id}]"
+        created = parse_utc_timestamp(checks, task, "createdAt", path=path)
+        if created is None:
+            continue
+        if previous is not None:
+            prior_id, prior = previous
+            checks.check(
+                prior <= created, field=f"{path}.createdAt",
+                expected=f"at or after tasks[{prior_id}].createdAt ({prior.isoformat()})", actual=task["createdAt"],
+            )
+        previous = (task_id, created)
+
+
 def test_two_record_pages_include_baseline_and_five_new_tasks(api_client: ApiClient) -> None:
     """Compare a complete two-record walk with a baseline and five controlled creations."""
     baseline = walk_tasks(api_client, A_ADMIN, first=7)
@@ -95,26 +109,7 @@ def test_created_at_is_ascending_across_pages(api_client: ApiClient) -> None:
         checks.check(task_id in records, field="new task ID", expected=f"{task_id!r} in the collection", actual=list(records))
         if task_id in records:
             validate_expected_fields(checks, records[task_id], expected, path=f"tasks[{task_id}]")
-        previous: tuple[str, datetime] | None = None
-        for current_id, task in records.items():
-            path = f"tasks[{current_id}].createdAt"
-            raw = task["createdAt"]
-            assert isinstance(raw, str)  # The traversal validated the task shape.
-            try:
-                created = datetime.fromisoformat(raw)
-            except ValueError:
-                checks.check(False, field=path, expected="an ISO 8601 datetime", actual=raw)
-                continue
-            if created.utcoffset() != timedelta(0):
-                checks.check(False, field=path, expected="a UTC datetime", actual=raw)
-                continue
-            if previous is not None:
-                prior_id, prior = previous
-                checks.check(
-                    prior <= created, field=path, expected=f"at or after tasks[{prior_id}].createdAt ({prior.isoformat()})",
-                    actual=raw,
-                )
-            previous = (current_id, created)
+        _check_creation_order(checks, result)
 
 
 def test_minimum_page_size_can_walk_complete_collection(api_client: ApiClient) -> None:
@@ -129,33 +124,41 @@ def test_minimum_page_size_can_walk_complete_collection(api_client: ApiClient) -
 
 @pytest.mark.assumption
 def test_default_and_maximum_page_sizes_with_enough_tasks(api_client: ApiClient) -> None:
-    """A-001. Compare full default and maximum pages using one controlled collection."""
+    """Walk full default and maximum pages in creation order (A-001, A-002)."""
     baseline = walk_tasks(api_client, A_ADMIN, first=17)
     with AssertionCollector("Verify assignment seeds before page-size setup") as checks:
         _check_seed_records(checks, baseline, Tenant.A)
     additions = _create_batch(
         api_client, A_ADMIN, baseline, count=max(0, MAX_PAGE_SIZE + 1 - baseline.total_count)
     )
-    expected_ids = baseline.records.keys() | additions.keys()
-    expected_count = baseline.total_count + len(additions)
-
-    default = fetch_task_page(api_client, A_ADMIN)
-    with AssertionCollector("Validate the schema's default first page") as checks:
-        checks.equal(len(default.edges), DEFAULT_PAGE_SIZE, field="default page size")
-        checks.equal(default.total_count, expected_count, field="default totalCount")
-        checks.equal(default.has_next_page, True, field="default hasNextPage")
-
-    for size in (DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE):
-        result = walk_tasks(api_client, A_ADMIN, first=size)
+    omitted = walk_tasks(api_client, A_ADMIN)
+    explicit = walk_tasks(api_client, A_ADMIN, first=DEFAULT_PAGE_SIZE)
+    maximum = walk_tasks(api_client, A_ADMIN, first=MAX_PAGE_SIZE)
+    for label, size, result in (
+        ("omitted", DEFAULT_PAGE_SIZE, omitted),
+        (str(DEFAULT_PAGE_SIZE), DEFAULT_PAGE_SIZE, explicit),
+        (str(MAX_PAGE_SIZE), MAX_PAGE_SIZE, maximum),
+    ):
         first_page = result.pages[0]
-        with AssertionCollector(f"Validate page size {size} and its continuation") as checks:
+        with AssertionCollector(f"Validate traversal with first={label}") as checks:
             _check_additions(checks, baseline, additions, result)
+            _check_seed_records(checks, result, Tenant.A)
+            _check_creation_order(checks, result)
             checks.equal(len(first_page.edges), size, field="first page size")
             checks.equal(first_page.has_next_page, True, field="first page hasNextPage")
-            if size == DEFAULT_PAGE_SIZE:
-                checks.equal(set(first_page.ids), set(default.ids), field="explicit vs omitted first page IDs")
-            remaining = {task_id for page in result.pages[1:] for task_id in page.ids}
-            checks.equal(remaining, expected_ids - set(first_page.ids), field="remaining task IDs")
+    with AssertionCollector("Compare omitted and explicit default traversal") as checks:
+        checks.equal(omitted.records, explicit.records, field="complete task records")
+
+
+def test_omitted_first_matches_explicit_default(api_client: ApiClient) -> None:
+    """Compare the default traversal with explicit first=10 while allowing sparse pages."""
+    baseline = walk_tasks(api_client, A_ADMIN)
+    explicit = walk_tasks(api_client, A_ADMIN, first=DEFAULT_PAGE_SIZE)
+    with AssertionCollector("Compare omitted first with explicit first=10") as checks:
+        _check_seed_records(checks, baseline, Tenant.A)
+        checks.equal(explicit.total_count, baseline.total_count, field="tasks.totalCount")
+        checks.equal(len(explicit.pages[0].edges), len(baseline.pages[0].edges), field="first page size")
+        checks.equal(explicit.records, baseline.records, field="complete task records")
 
 
 @pytest.mark.parametrize(
@@ -174,10 +177,12 @@ def test_invalid_page_size_returns_bad_request(api_client: ApiClient, first: int
 
 
 def test_exactly_full_final_page_has_no_next_page(api_client: ApiClient) -> None:
-    """Request one record after the penultimate edge so the final page must be full."""
-    baseline = walk_tasks(api_client, A_ADMIN, first=7)
-    assert len(baseline.edges) >= 2, "Need a final record and a preceding cursor"
-    page = fetch_task_page(api_client, A_ADMIN, {"first": 1, "after": baseline.edges[-2]["cursor"]})
+    """Use the continuation from the penultimate one-record page to verify the final page."""
+    baseline = walk_tasks(api_client, A_ADMIN, first=MIN_PAGE_SIZE)
+    assert len(baseline.pages) >= 2, "Need a final page and a preceding continuation cursor"
+    cursor = baseline.pages[-2].end_cursor
+    assert cursor is not None
+    page = fetch_task_page(api_client, A_ADMIN, {"first": MIN_PAGE_SIZE, "after": cursor})
     with AssertionCollector("Validate exactly full final page") as checks:
         checks.equal(page.ids, list(baseline.records)[-1:], field="final task IDs")
         checks.equal(page.total_count, baseline.total_count, field="tasks.totalCount")
@@ -188,8 +193,9 @@ def test_exactly_full_final_page_has_no_next_page(api_client: ApiClient) -> None
 def test_after_final_cursor_returns_empty_page(api_client: ApiClient) -> None:
     """A-009. The cursor on the last record can be used for an empty next page."""
     baseline = walk_tasks(api_client, A_ADMIN, first=7)
-    assert baseline.edges, "Need a final edge cursor"
-    page = fetch_task_page(api_client, A_ADMIN, {"first": 2, "after": baseline.edges[-1]["cursor"]})
+    cursor = baseline.pages[-1].end_cursor
+    assert cursor is not None, "Expected an endCursor on the final nonempty page"
+    page = fetch_task_page(api_client, A_ADMIN, {"first": 2, "after": cursor})
     with AssertionCollector("Validate continuation after the final cursor") as checks:
         checks.equal(page.ids, [], field="tasks.edges task IDs")
         checks.equal(page.total_count, baseline.total_count, field="tasks.totalCount")
@@ -200,8 +206,9 @@ def test_after_final_cursor_returns_empty_page(api_client: ApiClient) -> None:
 def test_empty_page_end_cursor_is_null(api_client: ApiClient) -> None:
     """A-007. An empty page has a null endCursor. A-009 supplies the empty page."""
     baseline = walk_tasks(api_client, A_ADMIN, first=7)
-    assert baseline.edges, "Need a final edge cursor"
-    page = fetch_task_page(api_client, A_ADMIN, {"first": 2, "after": baseline.edges[-1]["cursor"]})
+    cursor = baseline.pages[-1].end_cursor
+    assert cursor is not None, "Expected an endCursor on the final nonempty page"
+    page = fetch_task_page(api_client, A_ADMIN, {"first": 2, "after": cursor})
     assert not page.edges, "Expected an empty page after the final cursor"
     assert page.end_cursor is None
 
@@ -234,24 +241,25 @@ def test_invalid_cursor_returns_bad_request(api_client: ApiClient, empty: bool) 
 def test_cursor_from_another_tenant_is_invalid(api_client: ApiClient, owner: Identity, caller: Identity) -> None:
     """A-009. Reject an API-issued cursor belonging to a different tenant."""
     first_page = fetch_task_page(api_client, owner, {"first": 1})
-    assert first_page.edges, f"Need a cursor from tenant {owner.tenant_id}"
-    cursor = first_page.edges[0]["cursor"]
-    assert cursor, "Need a nonempty edge cursor"
+    if not first_page.has_next_page:
+        create_collection_task(api_client, owner)
+        first_page = fetch_task_page(api_client, owner, {"first": 1})
+    cursor = first_page.end_cursor
+    assert first_page.has_next_page and cursor is not None, f"Need a continuation from tenant {owner.tenant_id}"
     response = api_client.execute(TASKS, token=caller.token, variables={"first": 1, "after": cursor})
     assert_graphql_error(response, ErrorCode.BAD_REQUEST)
 
 
 @pytest.mark.assumption
 def test_cursor_outside_current_filter_is_invalid(api_client: ApiClient) -> None:
-    """A-008 and A-009. Use an Open seed's cursor with a Done filter."""
-    baseline = walk_tasks(api_client, A_ADMIN, first=7)
-    edge = next((edge for edge in baseline.edges if edge["node"]["id"] == "task-01"), None)
-    assert edge is not None and edge["node"]["state"] == TaskState.OPEN, "Need the Open task-01 seed"
-    assert edge["cursor"], "Need a nonempty edge cursor"
+    """A-008 and A-009. Use a continuation from an Open page with a Done filter."""
+    page = fetch_task_page(api_client, A_ADMIN, {"first": 1, "filter": {"state": TaskState.OPEN}})
+    assert page.edges and page.edges[-1]["node"]["state"] == TaskState.OPEN, "Need an Open task"
+    assert page.has_next_page and page.end_cursor is not None, "Need a continuation for the Open task"
     response = api_client.execute(
         TASKS,
         token=A_ADMIN.token,
-        variables={"first": 2, "after": edge["cursor"], "filter": {"state": TaskState.DONE}},
+        variables={"first": 2, "after": page.end_cursor, "filter": {"state": TaskState.DONE}},
     )
     assert_graphql_error(response, ErrorCode.BAD_REQUEST)
 
@@ -301,7 +309,7 @@ def test_creating_in_tenant_a_leaves_tenant_b_collection_unchanged(api_client: A
 
 @pytest.mark.assumption
 def test_explicit_null_first_in_nullable_variable_returns_bad_request(api_client: ApiClient) -> None:
-    """A-015, R-012. An explicit null for the non-null first argument is invalid."""
+    """Reject an explicit null for first during argument coercion (A-015, A-021)."""
     response = api_client.execute(
         "query($first: Int) { tasks(first: $first) { totalCount } }",
         token=A_ADMIN.token,

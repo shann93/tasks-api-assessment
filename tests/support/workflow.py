@@ -6,7 +6,7 @@ from requests import Response
 
 from .assertions import AssertionCollector, assert_graphql_success, validate_expected_fields, validate_task_structure
 from .client import ApiClient
-from .constants import Identity, TaskEvent, TaskState
+from .constants import TERMINAL_STATES, Identity, TaskEvent, TaskState
 from .data import create_task
 from .operations import TASK, TRANSITION_TASK
 
@@ -95,10 +95,10 @@ def assert_transition_persisted(
         validate_task_structure(checks, task)
         validate_expected_fields(checks, task, {**(expected_fields or {}), "state": expected_state})
         compare_task_fields(checks, before, task, fields=_PRESERVED_FIELDS)
-        if expected_state in (TaskState.DONE, TaskState.CANCELED):
+        if expected_state in TERMINAL_STATES:
             closed_at = task.get("closedAt")
             checks.check(
-                isinstance(closed_at, str) and bool(closed_at),
+                isinstance(closed_at, str) and bool(closed_at.strip()),
                 field="task.closedAt", expected="a populated timestamp", actual=closed_at,
             )
         else:

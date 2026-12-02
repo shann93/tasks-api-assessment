@@ -8,6 +8,7 @@ from .support.assertions import (
     AssertionCollector,
     assert_graphql_error,
     assert_graphql_success,
+    assert_http_status,
     validate_expected_fields,
 )
 from .support.client import ApiClient
@@ -26,7 +27,7 @@ UNKNOWN_TOKEN = "unknown-assessment-token"
 def test_unauthenticated_task_read_returns_401(api_client: ApiClient, token: str | None) -> None:
     """Reject missing or unknown credentials on a valid task lookup."""
     response = api_client.execute(TASK, token=token, variables={"id": "task-01"})
-    assert response.status_code == HTTPStatus.UNAUTHORIZED, response.text[:1000]
+    assert_http_status(response, HTTPStatus.UNAUTHORIZED)
 
 
 @pytest.mark.parametrize(
@@ -65,7 +66,7 @@ def test_valid_token_can_read_tenant_task(api_client: ApiClient, identity: Ident
 def test_malformed_json_returns_400(api_client: ApiClient, body: str) -> None:
     """Check JSON parsing with valid authentication and a raw request body."""
     response = api_client.post_raw(body, token=A_ADMIN.token, headers=JSON_HEADERS)
-    assert response.status_code == HTTPStatus.BAD_REQUEST, response.text[:1000]
+    assert_http_status(response, HTTPStatus.BAD_REQUEST)
 
 
 @pytest.mark.assumption
@@ -76,7 +77,7 @@ def test_malformed_json_returns_400(api_client: ApiClient, body: str) -> None:
 def test_authentication_precedes_json_parsing(api_client: ApiClient, token: str | None) -> None:
     """A-020. Return 401 when credentials and JSON are both invalid."""
     response = api_client.post_raw('{', token=token, headers=JSON_HEADERS)
-    assert response.status_code == HTTPStatus.UNAUTHORIZED, response.text[:1000]
+    assert_http_status(response, HTTPStatus.UNAUTHORIZED)
 
 
 @pytest.mark.assumption

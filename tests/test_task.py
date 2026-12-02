@@ -1,6 +1,5 @@
 """Read-only task lookup checks using assignment seed expectations."""
 
-from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -9,16 +8,14 @@ from .support.assertions import (
     AssertionCollector,
     assert_graphql_error,
     assert_graphql_success,
+    parse_utc_timestamp,
     validate_expected_fields,
     validate_task_structure,
 )
 from .support.client import ApiClient
-from .support.constants import A_ADMIN, A_USER1, A_USER2, A_USER3, B_ADMIN, ErrorCode, Identity, TaskState, Tenant
+from .support.constants import A_ADMIN, A_USER1, A_USER2, A_USER3, B_ADMIN, TERMINAL_STATES, ErrorCode, Identity, Tenant
 from .support.data import SEED_TASKS, ExpectedSeedTask
 from .support.operations import TASK
-
-
-TERMINAL_STATES = (TaskState.DONE, TaskState.CANCELED)
 
 
 @pytest.mark.parametrize("seed", SEED_TASKS, ids=[seed.id for seed in SEED_TASKS])
@@ -57,15 +54,7 @@ def test_seed_task_timestamps_use_iso_8601_utc(api_client: ApiClient, seed: Expe
 
     with AssertionCollector(f"Validate timestamps for {seed.id}") as checks:
         for field in fields:
-            value = checks.field(task, field, str, path="task")
-            if value is None:
-                continue
-            try:
-                timestamp = datetime.fromisoformat(value)
-            except ValueError:
-                checks.check(False, field=f"task.{field}", expected="an ISO 8601 datetime", actual=value)
-            else:
-                checks.equal(timestamp.utcoffset(), timedelta(0), field=f"task.{field} UTC offset")
+            parse_utc_timestamp(checks, task, field)
 
 
 @pytest.mark.assumption

@@ -1,6 +1,7 @@
 """Validate response prerequisites and group independent contract assertions."""
 
 from collections.abc import Mapping
+from datetime import datetime, timedelta
 from types import TracebackType
 from typing import NoReturn, Self, TypeGuard, TypeVar
 
@@ -146,6 +147,12 @@ def _response_context(response: requests.Response) -> str:
     return f"HTTP {response.status_code}, body={preview!r}"
 
 
+def assert_http_status(response: requests.Response, expected: int) -> None:
+    """Check the status and include a bounded body preview on failure."""
+    if response.status_code != expected:
+        raise AssertionError(f"Expected HTTP {expected}, got {_response_context(response)}")
+
+
 class _NonstandardJSONConstant(ValueError):
     """The decoder encountered an unquoted constant outside the JSON grammar."""
 
@@ -175,15 +182,15 @@ def assert_json_object(response: requests.Response, *, status: int = 200) -> dic
     Raises:
         AssertionError: The status, JSON syntax, or top-level type is incorrect.
     """
-    context = _response_context(response)
-    if response.status_code != status:
-        raise AssertionError(f"Expected HTTP {status}, got {context}")
+    assert_http_status(response, status)
     try:
         body = response.json(parse_constant=_reject_json_constant)
     except (requests.exceptions.JSONDecodeError, _NonstandardJSONConstant) as exc:
-        raise AssertionError(f"Expected valid JSON ({exc}). {context}") from None
+        raise AssertionError(f"Expected valid JSON ({exc}). {_response_context(response)}") from None
     if not isinstance(body, dict):
-        raise AssertionError(f"Expected a top-level JSON object, got {type(body).__name__}. {context}")
+        raise AssertionError(
+            f"Expected a top-level JSON object, got {type(body).__name__}. {_response_context(response)}"
+        )
     return body
 
 
@@ -203,10 +210,10 @@ def assert_graphql_success(response: requests.Response, operation: str) -> dict[
     body = assert_json_object(response)
     result: dict[str, object] | None = None
     with AssertionCollector(f"Validate {operation} success", context=_response_context(response)) as checks:
-        if "errors" in body:
-            checks.equal(body["errors"], [], field="errors")
+        checks.check("errors" not in body, field="errors", expected="absent", actual=body.get("errors"))
         data = checks.field(body, "data", dict)
         if data is not None:
+            checks.equal(set(data), {operation}, field="data keys")
             result = checks.field(data, operation, dict, path="data")
     # Any missing or mistyped result already failed the checkpoint.
     assert result is not None
@@ -294,6 +301,24 @@ def validate_expected_fields(
     """
     for key, value in expected.items():
         checks.equal(actual.get(key, _MISSING), value, field=f"{path}.{key}")
+
+
+def parse_utc_timestamp(
+    checks: AssertionCollector, record: Mapping[str, object], field: str, *, path: str = "task",
+) -> datetime | None:
+    """Parse an ISO 8601 UTC timestamp or record a discrepancy in the checkpoint."""
+    raw = checks.field(record, field, str, path=path)
+    if raw is None:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(raw)
+    except ValueError:
+        checks.check(False, field=f"{path}.{field}", expected="an ISO 8601 datetime", actual=raw)
+        return None
+    if timestamp.utcoffset() != timedelta(0):
+        checks.check(False, field=f"{path}.{field}", expected="a UTC datetime", actual=raw)
+        return None
+    return timestamp
 
 
 def validate_collection_structure(

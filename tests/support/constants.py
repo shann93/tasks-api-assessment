@@ -33,7 +33,6 @@ A_USER1 = Identity("token-a-user1", "a-user1", Tenant.A, Role.USER)
 A_USER2 = Identity("token-a-user2", "a-user2", Tenant.A, Role.USER)
 A_USER3 = Identity("token-a-user3", "a-user3", Tenant.A, Role.USER)
 B_ADMIN = Identity("token-b-admin", "b-admin", Tenant.B, Role.ADMIN)
-IDENTITIES = (A_ADMIN, A_USER1, A_USER2, A_USER3, B_ADMIN)
 
 
 class Category(StrEnum):
@@ -59,6 +58,9 @@ class TaskState(StrEnum):
     IN_REVIEW = "InReview"
     DONE = "Done"
     CANCELED = "Canceled"
+
+
+TERMINAL_STATES = frozenset({TaskState.DONE, TaskState.CANCELED})
 
 
 class TaskEvent(StrEnum):

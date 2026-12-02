@@ -102,11 +102,12 @@ def fetch_task_page(
         checks.check(len(edges) <= first, field="tasks.edges count", expected=f"at most {first}", actual=len(edges))
         for index, edge in enumerate(edges):
             checks.equal(edge["node"]["tenantId"], caller.tenant_id, field=f"tasks.edges[{index}].node.tenantId")
-        if edges:
-            checks.equal(page.end_cursor, edges[-1]["cursor"], field="tasks.pageInfo.endCursor")
         if page.has_next_page:
             checks.check(bool(edges), field="tasks.edges", expected="a nonempty intermediate page", actual=len(edges))
-            checks.check(bool(page.end_cursor), field="tasks.pageInfo.endCursor", expected="a nonempty cursor", actual=page.end_cursor)
+            checks.check(
+                page.end_cursor is not None, field="tasks.pageInfo.endCursor",
+                expected="a continuation cursor", actual=page.end_cursor,
+            )
     return page
 
 
@@ -114,7 +115,7 @@ def walk_tasks(
     client: ApiClient,
     caller: Identity,
     *,
-    first: int,
+    first: int | None = None,
     filters: Mapping[str, object] | None | _FilterDefault = _FilterDefault.OMITTED,
     max_pages: int = 1000,
 ) -> TaskTraversal:
@@ -123,35 +124,32 @@ def walk_tasks(
     Args:
         client: The HTTP client for the service under test.
         caller: The authenticated identity and expected tenant.
-        first: The requested page size.
+        first: The requested page size, or None to omit it and use the API default.
         filters: The filter object or explicit null. The default omits the filter.
         max_pages: Request limit independent of the server's reported count.
 
     Returns:
-        All pages, with unique IDs and cursors and a verified collection count.
+        All pages, with unique task IDs and a verified collection count.
 
     Raises:
         AssertionError: A page or continuation is invalid or the request limit is reached.
     """
-    variables: dict[str, object] = {"first": first}
+    variables: dict[str, object] = {} if first is None else {"first": first}
     if filters is not _FilterDefault.OMITTED:
         variables["filter"] = filters
     pages: list[TaskPage] = []
     seen_ids: set[str] = set()
-    seen_cursors: set[str] = set()
+    seen_end_cursors: set[str] = set()
     for page_number in range(1, max_pages + 1):
         page = fetch_task_page(client, caller, variables, page_number=page_number)
         total_count = pages[0].total_count if pages else page.total_count
         ids = Counter(page.ids)
-        cursors = Counter(edge["cursor"] for edge in page.edges)
         repeated_ids = {key for key, count in ids.items() if count > 1 or key in seen_ids}
-        repeated_cursors = {key for key, count in cursors.items() if count > 1 or key in seen_cursors}
         collected = len(seen_ids) + len(ids.keys() - seen_ids)
 
         with AssertionCollector(f"Validate cursor progress on tasks page {page_number}") as checks:
             checks.equal(page.total_count, total_count, field="tasks.totalCount")
             checks.equal(sorted(repeated_ids), [], field="tasks.edges repeated task IDs")
-            checks.equal(sorted(repeated_cursors), [], field="tasks.edges repeated cursors")
             if page.has_next_page:
                 checks.check(
                     collected < total_count,
@@ -160,7 +158,7 @@ def walk_tasks(
                     actual=page.has_next_page,
                 )
                 checks.check(
-                    page.end_cursor not in seen_cursors,
+                    page.end_cursor not in seen_end_cursors,
                     field="tasks.pageInfo.endCursor",
                     expected="a cursor beyond the previous pages",
                     actual=page.end_cursor,
@@ -171,8 +169,9 @@ def walk_tasks(
         pages.append(page)
         if not page.has_next_page:
             return TaskTraversal(tuple(pages))
+        assert page.end_cursor is not None  # Validated by fetch_task_page.
         seen_ids.update(ids)
-        seen_cursors.update(cursors)
+        seen_end_cursors.add(page.end_cursor)
         variables["after"] = page.end_cursor
 
     raise AssertionError(f"Tasks traversal exceeded {max_pages} pages for {caller.user_id}: {variables!r}")

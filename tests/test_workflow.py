@@ -1,14 +1,11 @@
 """Verify task lifecycle transitions, persistence, and terminal behavior over HTTP."""
 
-from collections.abc import Mapping
-from datetime import datetime, timedelta
-
 import pytest
 
-from .support.assertions import AssertionCollector, assert_graphql_error, validate_expected_fields
+from .support.assertions import AssertionCollector, assert_graphql_error, parse_utc_timestamp, validate_expected_fields
 from .support.client import ApiClient
 from .support.constants import A_USER1, A_USER2, A_USER3, Category, ErrorCode, Identity, Priority, TaskEvent, TaskState
-from .support.data import build_create_input, unique_external_ref
+from .support.data import build_create_input, create_task, unique_external_ref
 from .support.operations import CREATE_TASK
 from .support.workflow import (
     assert_transition_persisted,
@@ -37,7 +34,7 @@ _INVALID_TRANSITIONS = (
     pytest.param(TaskState.CANCELED, TaskEvent.CANCEL, id="canceled-cancel"),
 )
 
-_TERMINAL_STATES = (
+_TERMINAL_CASES = (
     pytest.param(TaskState.DONE, id="done"),
     pytest.param(TaskState.CANCELED, id="canceled"),
 )
@@ -76,7 +73,7 @@ def test_complete_lifecycle(api_client: ApiClient, verify_assignment: bool) -> N
         )
 
 
-def test_empty_pool_can_be_claimed_by_another_tenant_member(api_client: ApiClient) -> None:
+def test_same_tenant_noncreator_can_claim_from_empty_pool(api_client: ApiClient) -> None:
     """Allow a same-tenant user other than the creator to claim from an empty pool."""
     task = prepare_task(api_client, A_USER1, build_create_input(assigneePool=[]))
     response = transition_task(api_client, A_USER2, get_task_id(task), TaskEvent.CLAIM)
@@ -141,21 +138,6 @@ def test_invalid_transition_is_rejected(
             validate_expected_fields(checks, after, {"state": start_state})
 
 
-def _utc_timestamp(checks: AssertionCollector, task: Mapping[str, object], field: str) -> datetime | None:
-    """Parse a timestamp and report missing, invalid, or non-UTC values."""
-    raw = checks.field(task, field, str, path="task")
-    if raw is None:
-        return None
-    try:
-        timestamp = datetime.fromisoformat(raw)
-    except ValueError:
-        checks.check(False, field=f"task.{field}", expected="an ISO 8601 datetime", actual=raw)
-        return None
-    offset = timestamp.utcoffset()
-    checks.equal(offset, timedelta(0), field=f"task.{field} UTC offset")
-    return timestamp if offset == timedelta(0) else None
-
-
 @pytest.mark.assumption
 @pytest.mark.parametrize(
     "terminal_caller,terminal_event,terminal_state",
@@ -164,39 +146,61 @@ def _utc_timestamp(checks: AssertionCollector, task: Mapping[str, object], field
         pytest.param(A_USER1, TaskEvent.CANCEL, TaskState.CANCELED, id="canceled"),
     ),
 )
-def test_workflow_timestamps_are_utc_and_updates_do_not_go_backward(
+def test_workflow_timestamps_refresh_on_successful_transitions(
     api_client: ApiClient, terminal_caller: Identity, terminal_event: TaskEvent, terminal_state: TaskState,
 ) -> None:
-    """Use UTC timestamps, preserve creation time, and allow equal updates (A-002)."""
+    """Verify UTC timestamps and refreshes using the service clock (A-002)."""
     task = prepare_task(api_client, A_USER1, build_create_input(assigneePool=[A_USER2.user_id]))
     task_id = get_task_id(task)
     created_at = task["createdAt"]
     with AssertionCollector(f"Validate timestamps on creation of {task_id}") as checks:
-        _utc_timestamp(checks, task, "createdAt")
-        previous_update = _utc_timestamp(checks, task, "updatedAt")
+        parse_utc_timestamp(checks, task, "createdAt")
+        previous_update = parse_utc_timestamp(checks, task, "updatedAt")
+    assert previous_update is not None
 
+    inconclusive: list[TaskEvent] = []
     for caller, event, state in (
         (A_USER2, TaskEvent.CLAIM, TaskState.IN_PROGRESS),
         (A_USER2, TaskEvent.SUBMIT_FOR_REVIEW, TaskState.IN_REVIEW),
         (terminal_caller, terminal_event, terminal_state),
     ):
+        # Creation and transition timestamps are assumed to share a consistent clock.
+        clock_advanced = False
+        for _ in range(3):
+            sample = create_task(api_client, A_USER1, build_create_input())
+            assert get_task_id(sample) != task_id, "The clock sample reused the workflow task's ID"
+            with AssertionCollector(f"Sample the service clock before {event} for {task_id}") as checks:
+                sampled_at = parse_utc_timestamp(checks, sample, "createdAt")
+            assert sampled_at is not None
+            if sampled_at > previous_update:
+                clock_advanced = True
+                break
+
         response = transition_task(api_client, caller, task_id, event)
         task = assert_transition_persisted(api_client, response, reader=A_USER1, before=task, expected_state=state)
         with AssertionCollector(f"Validate timestamps on {event} for {task_id}") as checks:
             validate_expected_fields(checks, task, {"createdAt": created_at})
-            updated_at = _utc_timestamp(checks, task, "updatedAt")
-            if updated_at is not None and previous_update is not None:
+            updated_at = parse_utc_timestamp(checks, task, "updatedAt")
+            if updated_at is not None:
+                relation = "after" if clock_advanced else "at or after"
                 checks.check(
-                    updated_at >= previous_update, field="task.updatedAt",
-                    expected=f"at or after {previous_update.isoformat()}", actual=task["updatedAt"],
+                    updated_at > previous_update if clock_advanced else updated_at >= previous_update,
+                    field="task.updatedAt", expected=f"{relation} {previous_update.isoformat()}",
+                    actual=task["updatedAt"],
                 )
             if state == terminal_state:
-                _utc_timestamp(checks, task, "closedAt")
+                parse_utc_timestamp(checks, task, "closedAt")
+        assert updated_at is not None
+        if updated_at == previous_update:
+            inconclusive.append(event)
         previous_update = updated_at
+
+    if inconclusive:
+        pytest.skip(f"Timestamp refresh inconclusive for {', '.join(inconclusive)}: no later service timestamp observed")
 
 
 @pytest.mark.assumption
-@pytest.mark.parametrize("terminal_state", _TERMINAL_STATES)
+@pytest.mark.parametrize("terminal_state", _TERMINAL_CASES)
 def test_terminal_close_time_equals_update_time(api_client: ApiClient, terminal_state: TaskState) -> None:
     """Record the same timestamp for the terminal update and closure (A-018)."""
     values = build_create_input(assigneePool=[A_USER2.user_id])
@@ -206,7 +210,7 @@ def test_terminal_close_time_equals_update_time(api_client: ApiClient, terminal_
 
 
 @pytest.mark.assumption
-@pytest.mark.parametrize("terminal_state", _TERMINAL_STATES)
+@pytest.mark.parametrize("terminal_state", _TERMINAL_CASES)
 def test_terminal_task_keeps_external_reference_reserved(api_client: ApiClient, terminal_state: TaskState) -> None:
     """Reject reuse of an external reference held by a terminal task in the same tenant (A-010)."""
     reference = unique_external_ref()

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from .support.assertions import AssertionCollector, assert_graphql_error, validate_expected_fields
+from .support.assertions import AssertionCollector, assert_graphql_error, assert_http_status, validate_expected_fields
 from .support.client import ApiClient
 from .support.constants import A_ADMIN, A_USER1, A_USER2, A_USER3, B_ADMIN, ErrorCode, Identity, TaskEvent, TaskState
 from .support.data import build_create_input
@@ -56,13 +56,12 @@ def test_invalid_event_on_existing_task_returns_bad_request(
     assert_task_unchanged(api_client, A_USER1, before)
 
 
-@pytest.mark.assumption
 @pytest.mark.parametrize(
     "foreign_owner",
     (pytest.param(None, id="unknown-task"), pytest.param(B_ADMIN, id="foreign-task")),
 )
 def test_invalid_event_is_rejected_before_task_lookup(api_client: ApiClient, foreign_owner: Identity | None) -> None:
-    """Return BAD_REQUEST for the invalid enum where a valid event returns NOT_FOUND (A-021)."""
+    """Return BAD_REQUEST for an unknown event where a valid event returns NOT_FOUND."""
     before = None
     if foreign_owner is None:
         task_id = f"missing-{uuid4().hex}"
@@ -180,5 +179,5 @@ def test_transition_requires_authentication(api_client: ApiClient, token: str | 
         TRANSITION_TASK, token=token,
         variables={"input": {"taskId": get_task_id(before), "event": TaskEvent.CLAIM}},
     )
-    assert response.status_code == HTTPStatus.UNAUTHORIZED, response.text[:1000]
+    assert_http_status(response, HTTPStatus.UNAUTHORIZED)
     assert_task_unchanged(api_client, A_USER1, before)

@@ -7,7 +7,7 @@ from .support.config import BASE_URL_ENV, ApiConfig, load_config
 from .support.constants import A_ADMIN
 
 
-_PREFLIGHT = pytest.StashKey[tuple[ApiConfig, int]]()
+_PREFLIGHT = pytest.StashKey[ApiConfig]()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -43,7 +43,7 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
             status = response.status_code
             if not (300 <= status < 400 or status in (404, 405)):
                 # Reachable application errors belong to the scenario assertions.
-                options.stash[_PREFLIGHT] = (config, status)
+                options.stash[_PREFLIGHT] = config
                 return None
             failure = (
                 f"POST {config.endpoint} returned HTTP {status}. "
@@ -72,7 +72,7 @@ def api_config(pytestconfig: pytest.Config) -> ApiConfig:
     Returns:
         The service configuration for this run.
     """
-    return pytestconfig.stash[_PREFLIGHT][0]
+    return pytestconfig.stash[_PREFLIGHT]
 
 
 @pytest.fixture(scope="session")
@@ -86,16 +86,3 @@ def api_client(api_config: ApiConfig) -> ApiClient:
         A client whose requests supply authentication individually.
     """
     return ApiClient(api_config)
-
-
-@pytest.fixture(scope="session")
-def api_preflight(pytestconfig: pytest.Config) -> int:
-    """Expose the status from the completed session probe without another request.
-
-    Args:
-        pytestconfig: The active pytest configuration.
-
-    Returns:
-        The HTTP status observed during preflight.
-    """
-    return pytestconfig.stash[_PREFLIGHT][1]

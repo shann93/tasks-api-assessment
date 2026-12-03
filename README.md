@@ -3,7 +3,7 @@
 - **Candidate:** Shannon Goodwin
 - **Language and test framework:** Python and pytest
 - **Stub tool:** Flask and Ariadne
-- **Completion date:** December 2, 2026
+- **Completion date:** December 3, 2026
 - **Total time spent:** 4h 45m
 
 ## Approach
@@ -15,7 +15,7 @@ I organized the tests around the API operations and business rules, with shared 
 - Python 3.11 or later with pip.
 - A service with the supplied bearer-token identities and seed data, and a compatible GraphQL schema. The local stub provides these.
 
-Python 3.12 is recommended because live validation used Python 3.12.16 on WSL2. You can substitute another compatible Python version in the installation commands. Python 3.11 syntax compatibility was checked. Execution on Python 3.11 and native Windows remains unverified.
+Python 3.12 is recommended. The suite ran successfully on WSL2 x86-64 with Python 3.12.16 and on native Windows with Python 3.12.10. You can substitute another compatible Python version in the installation commands. Python 3.11 syntax compatibility was checked, and execution on Python 3.11 remains unverified.
 
 ## How to Run
 
@@ -39,6 +39,8 @@ py -3.12 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
+If PowerShell blocks virtual environment activation because of its execution policy, run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process` and retry activation. This applies only to the current PowerShell session.
+
 ### Start the stub
 
 From the repository root, activate the virtual environment and run the stub.
@@ -58,6 +60,8 @@ python -m pytest
 ```
 
 pytest writes the JUnit XML report to `reports/results.xml` automatically and exits nonzero on failure. Each run at this path replaces the previous report.
+
+The stub logs expected GraphQL errors during negative tests, including tracebacks. This is a known logging limitation described in [FINDINGS.md](FINDINGS.md).
 
 To exclude tests marked `assumption` while keeping a separate report, run `python -m pytest -m "not assumption" --junitxml=reports/unmarked-results.xml`. This selection still relies on the chosen GraphQL schema, the supplied seeds and identities, and the workflow setup semantics.
 
@@ -99,7 +103,14 @@ Running only the tests without the `assumption` marker resulted in 115 passes, w
 
 I also verified failure reporting by pointing the suite at an unavailable endpoint and by introducing an intentional assertion failure. Both checks exited with code 1 and produced a JUnit report containing the corresponding error or failure.
 
-All eight seed records stayed unchanged. Each full run added 132 test-owned records, and collection walks took longer as those records accumulated. Restarting the in-memory stub clears test-created records. Parallel execution and long-term use against a growing dataset remain untested. Clean-clone verification is pending.
+All eight seed records stayed unchanged. Each full run added 132 test-owned records, and collection walks took longer as those records accumulated. Restarting the in-memory stub clears test-created records. Parallel execution and long-term use against a growing dataset remain untested.
+
+### Clean-environment verification
+
+- **WSL2 clean clone** — Commit `1356724b9f33a6a869e9ea7497bc6eaf7bea4808`. The README instructions worked without deviation. All 231 tests passed with zero failures, skips, or errors. JUnit duration was 4.439 seconds, and pytest exited `0`.
+- **Native Windows** — A clean export of the committed files ran in a fresh virtual environment. PowerShell activation required the session-scoped execution policy adjustment above. All 231 tests passed with zero failures, skips, or errors. pytest reported 11.82 seconds and exited `0`.
+
+Both runs generated JUnit reports.
 
 ## Coverage
 
